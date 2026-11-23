@@ -2,7 +2,8 @@ import { useState } from 'react'
 import { ChevronDown } from 'lucide-react'
 import AppLayout from '../layouts/AppLayout'
 import { SeverityBadge, StatusBadge } from '../components/Badge'
-import { LoadingState, ErrorState, EmptyState } from '../components/StateViews'
+import { ErrorState, EmptyState } from '../components/StateViews'
+import { PriorityRowsSkeleton } from '../components/Skeleton'
 import { useCity } from '../hooks/CityContext'
 import { useApi } from '../hooks/useApi'
 import { api, ApiError } from '../services/api'
@@ -61,7 +62,7 @@ function PriorityRow({ problem, onAdvance, advancing }) {
 }
 
 export default function PriorityList() {
-  const { selectedCityId, selectedCity } = useCity()
+  const { selectedCityId, selectedCity, loading: cityLoading } = useCity()
   const [showResolved, setShowResolved] = useState(false)
   const [advancingId, setAdvancingId] = useState(null)
 
@@ -70,6 +71,9 @@ export default function PriorityList() {
     [selectedCityId, showResolved],
     { skip: !selectedCityId }
   )
+
+  // True while cities OR the priority list are still loading.
+  const isLoading = cityLoading || loading
 
   async function handleAdvance(problem) {
     const currentIdx = STATUS_ORDER.indexOf(problem.status)
@@ -91,10 +95,9 @@ export default function PriorityList() {
       title="Priority List"
       description={selectedCity ? `Risk-ranked priorities for ${selectedCity.name}` : undefined}
     >
-      {loading && <LoadingState label="Loading priorities" />}
       {error && <ErrorState error={error} onRetry={reload} />}
 
-      {priorities && (
+      {(isLoading || priorities) && (
         <section className="panel">
           <div className="flex items-center justify-between px-6 py-5 border-b border-slate-100">
             <h2 className="text-sm font-semibold text-ink-900">Priority queue</h2>
@@ -103,7 +106,9 @@ export default function PriorityList() {
               Show resolved
             </label>
           </div>
-          {priorities.length > 0 ? (
+          {isLoading ? (
+            <PriorityRowsSkeleton />
+          ) : priorities.length > 0 ? (
             <ul>
               {priorities.map((p) => (
                 <PriorityRow key={p.id} problem={p} onAdvance={handleAdvance} advancing={advancingId === p.id} />

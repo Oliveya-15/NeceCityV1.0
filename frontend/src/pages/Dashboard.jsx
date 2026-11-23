@@ -5,7 +5,8 @@ import AppLayout from '../layouts/AppLayout'
 import StatStrip from '../components/StatStrip'
 import DistributionChart from '../components/DistributionChart'
 import { SeverityBadge, StatusBadge } from '../components/Badge'
-import { LoadingState, ErrorState, EmptyState } from '../components/StateViews'
+import { ErrorState, EmptyState } from '../components/StateViews'
+import { DashboardSkeleton } from '../components/Skeleton'
 import { useCity } from '../hooks/CityContext'
 import { useApi } from '../hooks/useApi'
 import { api } from '../services/api'
@@ -15,7 +16,7 @@ import { formatRelative, titleCase } from '../utils/format'
 const HEALTH_COLOR = { Good: '#1E8E5A', Fair: '#B4680A', Poor: '#E15400', Critical: '#C6303E' }
 
 export default function Dashboard() {
-  const { selectedCityId, selectedCity } = useCity()
+  const { selectedCityId, selectedCity, loading: cityLoading } = useCity()
 
   const { data: summary, loading, error, reload } = useApi(
     () => api.getCitySummary(selectedCityId),
@@ -49,10 +50,10 @@ export default function Dashboard() {
 
   return (
     <AppLayout title="Dashboard" description={selectedCity ? `${selectedCity.name}, ${selectedCity.state}` : undefined}>
-      {loading && <LoadingState label="Loading city overview" />}
+      {(cityLoading || loading) && <DashboardSkeleton />}
       {error && <ErrorState error={error} onRetry={reload} />}
 
-      {summary && (
+      {summary && !cityLoading && !loading && (
         <div className="space-y-6">
           {summary.has_demo_data && (
             <div className="flex items-start gap-3 rounded-md border border-info/20 bg-info/[0.06] px-5 py-4 text-sm text-info">

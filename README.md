@@ -70,9 +70,9 @@
 <p align="center"><img src="public/screenshot-dashboard.png" alt="NeceCity Dashboard" width="820"/></p>
 <p align="center"><sub><strong>Dashboard</strong>: city health, breakdowns and the highest-priority problems at a glance</sub></p>
 
-- 📊 **Dashboard:** totals, severity, status and type charts, an infrastructure health score and the top priorities of the selected city.
-- 🗺️ **City Map:** every problem on an interactive Leaflet map, filtered by **type, severity and status**, with a detail panel (photo, confidence, risk reasons) for any marker.
-- 📷 **Report Problem:** upload a street photo, see the detections as boxes with confidence values and a suggested severity, then **confirm, reject or edit** each one. Missed something? **Draw a box yourself** or **add the problem manually**. Pick the location with GPS or on a map.
+- 📊 **Dashboard:** totals, severity and type charts, an infrastructure health score, the top priorities and the latest critical problems of the selected city.
+- 🗺️ **City Map:** every problem on an interactive Leaflet map, filtered by **type, severity and status**, with a detail panel (detection confidence, risk score, the reasons behind it and the recommended action) for any marker.
+- 📷 **Report Problem:** upload a street photo, see the detections as boxes with confidence values and a suggested severity, then **confirm or reject** each one and adjust its severity. Missed something? **Draw a box yourself** or **add the problem manually**. Pick the location with GPS or on a map.
 - 📋 **Priority List:** problems ranked by an **explainable risk score**, with a recommended action, and one-click status changes through the lifecycle *Detected → Verified → In Progress → Resolved*.
 - 🏙️ **Multi-city:** every city is a database row. Siliguri and Kolkata contain demo data; the other cities in the selector are tagged **Demo** so nobody mistakes an empty city for real data.
 - 🧑‍⚖️ **Human in control:** nothing the model predicts becomes a stored problem until a person confirms it.
@@ -111,13 +111,13 @@ Every uploaded photo walks the same pipeline, and a person always has the last w
 |---|---|---|
 | 1 | **Validate** | File type (JPEG, PNG or WebP), size (up to 8 MB), image integrity and dimensions (64 to 8000 px per side) are checked with Pillow before anything is saved. |
 | 2 | **Detect** | The project's own YOLOv8n model, exported to ONNX, runs on the server and finds up to 10 boxes of six classes: `pothole`, `road_damage`, `garbage`, `waterlogging`, `damaged_road_sign`, `open_drain`. |
-| 3 | **Flag uncertainty** | Boxes below a minimum confidence are hidden. Boxes under 35 % are still shown but drawn dashed and marked **low confidence**, instead of being silently trusted. |
+| 3 | **Flag uncertainty** | Boxes below a minimum confidence (10 %) are hidden, and `garbage` and `waterlogging`, the two classes the model over-predicts, need at least 40 % to be shown. Boxes under 35 % are still shown but drawn dashed and marked **low confidence**, instead of being silently trusted. |
 | 4 | **Suggest severity** | A simple documented rule (type weight and relative box size) pre-fills a severity. It is **not** a second AI model, and the reviewer can always change it. |
-| 5 | **Human review** | The reviewer **confirms, rejects or edits** each detection, draws a region the model missed, or adds a problem manually. |
+| 5 | **Human review** | The reviewer **confirms or rejects** each detection and can change its severity, draw a region the model missed, or add a problem manually. |
 | 6 | **Save or merge** | A confirmed detection becomes a **Problem**. If an unresolved problem of the same type is within **30 m**, its recurrence count increases instead of creating a duplicate. |
 | 7 | **Score** | The risk engine calculates the explainable score and a recommended action. |
 
-**Severity suggestion:** `severity score = 0.6 × type weight + 0.4 × box size`, where box size is the box area as a fraction of the photo times 6 (maximum 1). A score of 0.75 or more is *critical*, 0.55 *high*, 0.35 *medium*, otherwise *low*.
+**Severity suggestion:** `severity score = 0.6 × type weight + 0.4 × box size`, where box size is the box area as a fraction of the photo times 6 (maximum 1). A score of 0.75 or more is *critical*, 0.55 *high*, 0.35 *medium*, otherwise *low*. The type weights are: pothole 0.65, road_damage 0.70, open_drain 0.75, waterlogging 0.60, garbage 0.35, damaged_road_sign 0.30.
 
 <br/>
 
@@ -175,32 +175,37 @@ The weights live in **one file** (`backend/app/risk.py`), are checked to add up 
 | **Method** | Transfer learning: started from COCO-pretrained weights and trained further on our own labelled photos |
 | **Production format** | ONNX, run with ONNX Runtime (no PyTorch on the server, so it fits a 512 MB free tier) |
 | **Input / output** | 640 × 640 input, output tensor of shape 1 × 10 × 8400 (4 box values + 6 class scores for 8400 candidates) |
+| **Size** | About 3 million parameters. `nececity_yolo.onnx` is about 12 MB (the PyTorch `nececity_yolo.pt` about 6 MB) |
+| **Training run** | Recorded inside the weights file: 150 epochs, batch size 16, 640 px images, early-stopping patience 40, seed 42, with mosaic, flip, rotation, zoom and colour augmentation. The saved checkpoint is epoch 116, the epoch with the best validation score |
 
-**Training data** (`ml/data/real_dataset`): 30 hand-labelled photos (24 for training, 6 for validation) with 65 boxes.
+**Training data** (`ml/data/real_dataset`): **55 hand-labelled photos** (44 for training, 11 for validation) with **92 boxes**. Seven of the photos are *negatives* (no problem visible) so the model also learns what not to flag.
 
 | Class | Photos | Boxes |
 |---|---|---|
-| pothole | 7 | 21 |
-| road_damage | 10 | 11 |
-| garbage | 9 | 10 |
-| waterlogging | 5 | 7 |
-| damaged_road_sign | 6 | 11 |
-| open_drain | 5 | 5 |
+| pothole | 15 | 29 |
+| road_damage | 14 | 16 |
+| garbage | 14 | 15 |
+| waterlogging | 8 | 10 |
+| damaged_road_sign | 8 | 13 |
+| open_drain | 9 | 9 |
+
+*(Training and validation together. One photo can show more than one class, so the photo counts add up to more than 48, the number of photos that contain at least one problem.)*
 
 **On the server**, for every photo `onnx_runtime.py` does four things: *letterbox* the photo to 640 × 640 without stretching, run the model, *decode* the raw output into boxes, and apply *non-maximum suppression* (IoU 0.45) to remove duplicate boxes. Boxes are returned as fractions (0 to 1) of the original photo so the browser can draw them at any size.
 
 ### 📊 Model Performance
-We evaluated the trained model using `ml/evaluate.py` on the 6 validation photos. The overall **mAP@0.5 is 59.1%**. 
-
-Because the validation set is currently very small (only 6 photos), the class-level scores vary widely. The model performs exceptionally well on structural issues like waterlogging, damaged signs, and open drains (scoring ~99.5% mAP@0.5), but struggles with potholes and garbage. Expanding the dataset is the primary focus for the next iteration.
+The training run stores its own validation scores inside `ml/weights/nececity_yolo.pt`. For the saved checkpoint (epoch 116 of 150) they are:
 
 | Metric | Score |
 |---|---|
-| Precision | 0.27 |
-| Recall | 0.556 |
-| mAP@0.5 | 0.591 |
+| Precision | 0.378 |
+| Recall | 0.385 |
+| mAP@0.5 | 0.372 |
+| mAP@0.5-0.95 | 0.253 |
 
-**Train it yourself:** open `ml/NeceCity_Training_Colab.ipynb` in Google Colab (free GPU) or follow [`ml/README.md`](ml/README.md). Run `python evaluate.py` to get precision, recall and mAP for your trained model. With only six validation photos, those numbers are indicative, not conclusive.
+These are modest results, as expected from a few dozen photos. The validation set is tiny (11 photos), so the score jumps around from one epoch to the next (the mAP@0.5 recorded during training ranges from 0 to about 0.45). Treat the numbers as an indication, not a guarantee. Class-level results are uneven too: the classes with the fewest photos are the least reliable, and `damaged_road_sign` in particular is not detected reliably yet. Expanding the dataset is the main focus for the next iteration.
+
+**Train it yourself:** open `ml/NeceCity_Training_Colab.ipynb` in Google Colab (free GPU) or follow [`ml/README.md`](ml/README.md). Run `python evaluate.py` to get precision, recall and mAP for your trained model on the current validation photos. With only 11 validation photos, those numbers are indicative, not conclusive.
 
 > 💡 The biggest improvement comes from **more labelled photos** (100+ per class) and **"negative" photos** (clean roads, trees, plants) so the model learns what *not* to flag.
 
@@ -243,7 +248,7 @@ NeceCity is a **modular monolith**: one backend process, one database and one fr
 <tr><td>Database</td><td>PostgreSQL 16 (Neon in production)</td></tr>
 <tr><td>Computer Vision</td><td>YOLOv8n (Ultralytics 8.3.28) for training · ONNX Runtime 1.19 for inference · Pillow · NumPy</td></tr>
 <tr><td>Maps</td><td>Leaflet with OpenStreetMap tiles</td></tr>
-<tr><td>Testing</td><td>pytest against a real PostgreSQL test database</td></tr>
+<tr><td>Testing</td><td>pytest and httpx against a real PostgreSQL test database</td></tr>
 <tr><td>Deployment</td><td>Vercel (frontend) · Render (backend) · Neon (database) · GitHub</td></tr>
 </table>
 
@@ -342,7 +347,7 @@ CREATE DATABASE nececity_test;
 
 ### 3. Model file
 
-Put your exported model at `ml/weights/nececity_yolo.onnx` (see [The Detection Model](#-the-detection-model) to train and export it). Without it the app still runs, but the top bar shows "Model not trained" and only manual entry works.
+The trained model is already in the repository at `ml/weights/nececity_yolo.onnx` (about 12 MB), so there is nothing to download. To train and export your own, see [The Detection Model](#-the-detection-model). Without the file the app still runs, but the top bar shows "Model not trained" and only manual entry works.
 
 ### 4. Backend
 
@@ -351,10 +356,15 @@ cd backend
 python -m venv .venv
 .venv\Scripts\activate            # macOS / Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env            # macOS / Linux: cp .env.example .env
 ```
 
-Open `backend/.env` and put your PostgreSQL password into `DATABASE_URL`, then create the demo data and start the server:
+Create a file named `.env` inside the `backend` folder with your PostgreSQL password (every other setting has a working default, see [Environment Variables](#-environment-variables)):
+
+```
+DATABASE_URL=postgresql+psycopg2://postgres:YOUR_PASSWORD@localhost:5432/nececity
+```
+
+Then create the demo data and start the server:
 
 ```bash
 python -m app.seed
@@ -370,11 +380,10 @@ In a second terminal:
 ```bash
 cd frontend
 npm install
-copy .env.example .env            # macOS / Linux: cp .env.example .env
 npm run dev
 ```
 
-Open http://localhost:5173.
+Open http://localhost:5173. The frontend talks to `http://localhost:8000/api/v1` by default. To use another backend, create `frontend/.env` containing `VITE_API_BASE_URL=<backend address>/api/v1`.
 
 <br/>
 
@@ -382,27 +391,32 @@ Open http://localhost:5173.
 
 ## 🔧 Environment Variables
 
-**Backend** (`backend/.env`, or Render's Environment tab)
+**Backend** (`backend/.env`, or Render's Environment tab). Every setting and its default is defined in `backend/app/config.py`.
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection (`postgresql+psycopg2://...`). For Neon add `?sslmode=require`. |
-| `CORS_ORIGINS` | JSON list of website addresses allowed to call the API |
+| `DATABASE_URL` | PostgreSQL connection (`postgresql+psycopg2://...`). For Neon add `?sslmode=require`. Default: `postgresql+psycopg2://postgres:postgres@localhost:5432/nececity` |
+| `CORS_ORIGINS` | JSON list of website addresses allowed to call the API (default `["http://localhost:5173"]`) |
+| `ENVIRONMENT` | `development` or `production` (the test suite sets it to `test`) |
+| `MAX_UPLOAD_SIZE_MB` | Upload size limit (default `8`) |
+| `UPLOAD_DIR` | Folder where photos are saved, relative to `backend/` (default `./uploads`) |
+| `ALLOWED_IMAGE_TYPES` | Accepted photo types (default JPEG, PNG and WebP) |
 | `MODEL_PATH` | Path to the ONNX model, relative to `backend/` (default `../ml/weights/nececity_yolo.onnx`) |
+| `MODEL_VERSION` | Name stored with every detection (default `nececity-yolov8n`) |
+| `MODEL_IMAGE_SIZE` | Size the photo is resized to before the model runs (default `640`) |
 | `MODEL_MIN_CONFIDENCE` | Boxes below this confidence are hidden (default `0.10`) |
 | `MODEL_CONFIDENCE_THRESHOLD` | Boxes below this are marked "low confidence" (default `0.35`) |
+| `CLASS_MIN_CONFIDENCE` | Stricter minimum for classes the model over-predicts, as a JSON object (default `{"waterlogging": 0.40, "garbage": 0.40}`) |
 | `MODEL_IOU_THRESHOLD` | Overlap limit used to remove duplicate boxes (default `0.45`) |
 | `MODEL_MAX_DETECTIONS` | Maximum boxes per photo (default `10`) |
-| `MAX_UPLOAD_SIZE_MB` | Upload size limit (default `8`) |
-| `ENVIRONMENT` | `development` or `production` |
 
 **Frontend** (`frontend/.env`, or Vercel's Environment Variables)
 
 | Variable | Purpose |
 |---|---|
-| `VITE_API_BASE_URL` | Backend address ending in `/api/v1` |
+| `VITE_API_BASE_URL` | Backend address ending in `/api/v1` (default `http://localhost:8000/api/v1`). It is baked in when the frontend is built, so change it and **redeploy**. |
 
-Every backend variable is documented in `backend/.env.example`. **No secrets are committed.**
+`.env` files are ignored by Git, so **no secrets are committed**.
 
 <br/>
 
@@ -443,22 +457,28 @@ NeceCityV1.0/
 │   │   ├── enums.py          problem types, severities, statuses
 │   │   ├── risk.py           the risk formula (weights live here)
 │   │   ├── geo.py            haversine distance
+│   │   ├── log.py            logging set-up
 │   │   ├── seed.py           demo data generator
-│   │   ├── routes/           one file per topic
+│   │   ├── routes/           analyze, cities, detections, map, ml_status, priorities, problems
 │   │   ├── services/         city, problem and detection logic
-│   │   └── ml/               photo checks, ONNX runner, severity suggestion
-│   ├── tests/                automated tests
-│   ├── requirements.txt
-│   └── .env.example
-├── frontend/                 React application
-│   └── src/ pages/ components/ hooks/ services/ utils/
+│   │   └── ml/               photo checks, ONNX runner, detector, class names, severity suggestion
+│   ├── tests/                54 automated test cases
+│   ├── uploads/              saved photos (created while the app runs, ignored by Git)
+│   └── requirements.txt
+├── frontend/                 React application (Vite)
+│   ├── src/                  pages/ components/ hooks/ layouts/ services/ utils/ styles/
+│   ├── public/               favicons
+│   ├── vercel.json           single-page-app rewrite rule
+│   └── package.json  vite.config.js  tailwind.config.js
 ├── ml/                       model training (not needed to run the app)
-│   ├── data/real_dataset/    labelled photos
-│   ├── train.py  evaluate.py  export_onnx.py  prepare_dataset.py
+│   ├── data/                 classes.yaml and real_dataset/ (55 labelled photos in YOLO format)
+│   ├── dataset.yaml  train.py  evaluate.py  export_onnx.py
+│   ├── prepare_dataset.py  visualize_labels.py  import_public_dataset.py  check_model.py
 │   ├── NeceCity_Training_Colab.ipynb
+│   ├── README.md             how to label, train and check the model
 │   └── weights/              nececity_yolo.pt and nececity_yolo.onnx
-├── public/                   README images
-├── HOW_IT_WORKS.md           file-by-file explanation of the whole project
+├── public/                   README images (logo, screenshots, diagrams)
+├── LICENSE
 └── README.md
 ```
 
@@ -468,7 +488,7 @@ NeceCityV1.0/
 
 ## 🧪 Testing
 
-The backend has **50+ automated tests** that run against a real PostgreSQL test database, so queries and merging behave exactly as in production.
+The backend has **54 automated test cases** (46 test functions, some of which run with several inputs) that run against a real PostgreSQL test database, so queries and merging behave exactly as in production.
 
 | Area | What is checked |
 |---|---|
@@ -483,7 +503,7 @@ set TEST_DATABASE_URL=postgresql+psycopg2://postgres:YOUR_PASSWORD@localhost:543
 pytest
 ```
 
-(PowerShell: `$env:TEST_DATABASE_URL="..."`.) The tests erase the test database every time, so its name must end with `_test`, otherwise they refuse to run.
+(PowerShell: `$env:TEST_DATABASE_URL="..."`. macOS / Linux: `export TEST_DATABASE_URL=...`.) `TEST_DATABASE_URL` is required: the tests refuse to start without it. They erase the test database every time, so its name must end with `_test`, otherwise they refuse to run.
 
 <br/>
 
@@ -491,7 +511,7 @@ pytest
 
 ## ⚠️ Honest Limitations
 
-- **Small training set.** The model learned from 30 photos, so it is a working proof of the pipeline, not a production detector. It can miss problems and produce false alarms (for example plants flagged as garbage). That is exactly why a person must confirm every detection.
+- **Small training set.** The model learned from 44 training photos (55 labelled photos in total, including 11 for validation), so it is a working proof of the pipeline, not a production detector. It can miss problems and produce false alarms (for example plants flagged as garbage), and some classes, especially `damaged_road_sign`, are not detected reliably yet. That is exactly why a person must confirm every detection.
 - **Demo data is generated.** The problems in Siliguri and Kolkata are sample data marked `is_demo`.
 - **No login.** Anyone who opens the site can use it.
 - **Risk weights are hand-picked,** not learned from real maintenance outcomes.
